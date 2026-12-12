@@ -20699,6 +20699,8 @@ var HubConnection = /** @class */ (function () {
         // the program asks waits here, to be sent after them
         this.deferring = false;
         this.deferred = '';
+        // requests carrying changes that left and are not answered yet
+        this.changesInFlight = 0;
         var url = (0, getUrlPath_1.getUrlPath)(fs._protocol, fs._url, fs._port);
         this.hubUrl = url.slice(0, url.length - FileSystem_1.FileSystem.url_com.length);
         if (isOpenSession(fs._session_num)) {
@@ -20720,6 +20722,12 @@ var HubConnection = /** @class */ (function () {
     /** true while the hub does not answer : see defer */
     HubConnection.prototype.isDeferring = function () {
         return this.deferring;
+    };
+    /** changes left and not answered yet, or a batch of changes the hub did not answer waits to be sent again */
+    HubConnection.prototype.hasUnsavedChanges = function () {
+        if (this.closed)
+            return false;
+        return this.changesInFlight > 0 || (this.unanswered !== null && this.unanswered.written > 0);
     };
     /** the models loaded back after a new session are answered with their state on the hub */
     HubConnection.prototype.isResyncing = function () {
@@ -20764,7 +20772,7 @@ var HubConnection = /** @class */ (function () {
      */
     HubConnection.prototype.sendQueuedData = function (changes) {
         return __awaiter(this, void 0, void 0, function () {
-            var fs, written, protectFrom, session, opening, resent, alone, queued, batch, loads, body, attempt, responseText, error_1;
+            var fs, written, protectFrom, session, opening, resent, alone, queued, batch, loads, body, attempt, carriesChanges, responseText, error_1;
             return __generator(this, function (_a) {
                 switch (_a.label) {
                     case 0:
@@ -20806,6 +20814,9 @@ var HubConnection = /** @class */ (function () {
                             timeout: resent ? resent.timeout : FileSystem_1.FileSystem.send_timeout > 0 ? Math.max(FileSystem_1.FileSystem.send_timeout, this.sendTimeout) : 0,
                             tooLarge: alone
                         };
+                        carriesChanges = attempt.written > 0;
+                        if (carriesChanges)
+                            this.changesInFlight++;
                         _a.label = 1;
                     case 1:
                         _a.trys.push([1, 3, , 4]);
@@ -20815,12 +20826,16 @@ var HubConnection = /** @class */ (function () {
                         return [3 /*break*/, 4];
                     case 3:
                         error_1 = _a.sent();
+                        if (carriesChanges)
+                            this.changesInFlight--;
                         this.pendingLoads = loads + this.pendingLoads;
                         if (opening)
                             fs._session_num = NO_SESSION;
                         this.onSendFailed(error_1, opening, session, attempt);
                         return [2 /*return*/];
                     case 4:
+                        if (carriesChanges)
+                            this.changesInFlight--;
                         this.onHubAnswered();
                         this.applyResponse(responseText, protectFrom);
                         if (!opening)
@@ -29635,7 +29650,7 @@ module.exports = XMLHttpRequest;
 },{}],"Mf4q":[function(require,module,exports) {
 module.exports = {
   "name": "spinal-core-connectorjs",
-  "version": "2.5.30",
+  "version": "2.5.32",
   "description": "Fog middleware that enables data virtualization and interoperability for the Internet of Things",
   "source": "src/index.ts",
   "types": "dist/index.d.ts",
@@ -29828,6 +29843,7 @@ var FileSystem = /** @class */ (function () {
         this._num_inst = FileSystem._nb_insts++;
         // register this in FileSystem instances
         FileSystem._insts[this._num_inst] = this;
+        FileSystem._watch_close();
         // first, we need a session id fom the server
         if (!sessionId) {
             if (userid != null) {
@@ -29907,6 +29923,57 @@ var FileSystem = /** @class */ (function () {
     FileSystem.prototype.close = function () {
         this._hub.close();
         delete FileSystem._insts[this._num_inst];
+    };
+    /**
+     * true while a change is not saved on the hub yet : a changed model not sent, a batch of changes the hub
+     * has not answered (it waits to be sent again while the hub does not answer), a file being uploaded.
+     * False when no connection is open : nothing can be sent anymore
+     * @static
+     * @return {*}  {boolean}
+     * @memberof FileSystem
+     */
+    FileSystem.hasPendingChanges = function () {
+        var open = false;
+        for (var k in FileSystem._insts) {
+            open = true;
+            var hub = FileSystem._insts[k]._hub;
+            if (hub && hub.hasUnsavedChanges())
+                return true;
+        }
+        if (!open)
+            return false;
+        return (FileSystem._objects_to_send.size > 0 ||
+            FileSystem._uploads_in_flight > 0 ||
+            Object.keys(FileSystem._files_to_upload).length > 0);
+    };
+    /** in a browser, once : the tab asks before closing while changes are not saved (confirm_close) */
+    FileSystem._watch_close = function () {
+        if (FileSystem._close_watched || FileSystem.CONNECTOR_TYPE !== 'Browser')
+            return;
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function')
+            return;
+        FileSystem._close_watched = true;
+        window.addEventListener('beforeunload', FileSystem._on_before_unload);
+    };
+    /**
+     * the beforeunload handler : asks the browser to confirm while changes are not saved, and sends what
+     * waits for the debounce right away, so that it may be saved while the browser asks
+     * @static
+     * @param {{ preventDefault?: () => void; returnValue?: any }} event
+     * @return {*}  {boolean} true when the browser is asked to confirm
+     * @memberof FileSystem
+     */
+    FileSystem._on_before_unload = function (event) {
+        if (!FileSystem.confirm_close || !FileSystem.hasPendingChanges())
+            return false;
+        FileSystem._have_model_changed_debounced.flush();
+        FileSystem._send_data_to_hub_debounced.flush();
+        if (event && typeof event.preventDefault === 'function')
+            event.preventDefault();
+        // older browsers ask only when it is set ; every browser shows its own message
+        if (event)
+            event.returnValue = '';
+        return true;
     };
     FileSystem.prototype.load = function (path, callback) {
         var _this = this;
@@ -30623,14 +30690,15 @@ var FileSystem = /** @class */ (function () {
                             ptr.data.value = res;
                         }
                         FileSystem.signal_change(tmp);
-                        if (!(FileSystem._files_to_upload[tmp_id] != null && tmp.file != null)) return [3 /*break*/, 4];
+                        if (!(FileSystem._files_to_upload[tmp_id] != null && tmp.file != null)) return [3 /*break*/, 5];
                         p = FileSystem._files_to_upload[tmp_id];
                         delete FileSystem._files_to_upload[tmp_id];
                         fs = FileSystem.get_inst();
                         path = (0, getUrlPath_1.getUrlPath)(fs._protocol, fs._url, fs._port, "?s=".concat(fs._session_num, "&p=").concat(p._server_id));
+                        FileSystem._uploads_in_flight++;
                         _a.label = 1;
                     case 1:
-                        _a.trys.push([1, 3, , 4]);
+                        _a.trys.push([1, 3, 4, 5]);
                         contentType = p.mimeType
                             ? p.mimeType
                             : 'application/octet-stream';
@@ -30643,12 +30711,15 @@ var FileSystem = /** @class */ (function () {
                         _a.sent();
                         delete tmp.file;
                         tmp.remaining.set(0);
-                        return [3 /*break*/, 4];
+                        return [3 /*break*/, 5];
                     case 3:
                         error_4 = _a.sent();
                         console.error('Error sending file', error_4.response);
-                        return [3 /*break*/, 4];
-                    case 4: return [2 /*return*/];
+                        return [3 /*break*/, 5];
+                    case 4:
+                        FileSystem._uploads_in_flight--;
+                        return [7 /*endfinally*/];
+                    case 5: return [2 /*return*/];
                 }
             });
         });
@@ -30913,6 +30984,19 @@ var FileSystem = /** @class */ (function () {
      * @memberof FileSystem
      */
     FileSystem.replay_window = 10000;
+    /**
+     * in a browser, the tab asks before it closes (or reloads, or leaves the page) while a change is not saved
+     * on the hub yet : a changed model not sent, a batch of changes not answered, a file being uploaded. The
+     * browser shows its own message. false : never ask
+     * @static
+     * @type {boolean}
+     * @default true
+     * @memberof FileSystem
+     */
+    FileSystem.confirm_close = true;
+    // files sent to the hub (PUT) and not answered yet
+    FileSystem._uploads_in_flight = 0;
+    FileSystem._close_watched = false;
     /**
      * @static
      * @type {boolean}
@@ -34891,6 +34975,17 @@ globalThis.bind = bind;
  * with this file. If not, see
  * <http://resources.spinalcom.com/licenses.pdf>.
  */
+var __assign = (this && this.__assign) || function () {
+    __assign = Object.assign || function(t) {
+        for (var s, i = 1, n = arguments.length; i < n; i++) {
+            s = arguments[i];
+            for (var p in s) if (Object.prototype.hasOwnProperty.call(s, p))
+                t[p] = s[p];
+        }
+        return t;
+    };
+    return __assign.apply(this, arguments);
+};
 var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
     function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
     return new (P || (P = Promise))(function (resolve, reject) {
@@ -34946,6 +35041,15 @@ function query(params) {
     return Object.keys(params)
         .map(function (k) { return "".concat(k, "=").concat(encodeURIComponent(String(params[k]))); })
         .join('&');
+}
+/** the admin credentials of a command, for the POST body (adminId, adminPassword) and the old GET route (a, ap) */
+function adminFields(admin) {
+    var _a;
+    if (!admin || admin.adminId == null || admin.adminId === '')
+        return { body: {}, get: {} };
+    var id = String(admin.adminId);
+    var password = (_a = admin.adminPassword) !== null && _a !== void 0 ? _a : '';
+    return { body: { adminId: id, adminPassword: password }, get: { a: id, ap: password } };
 }
 /**
  * Account commands of the hub. The user names and passwords go in the body of a POST (/api/..., hubs 4.0 and
@@ -35044,16 +35148,19 @@ var SpinalUserManager = /** @class */ (function () {
             });
         });
     };
-    SpinalUserManager.new_account = function (options, username, password, success_callback, error_callback) {
+    /**
+     * Creates the account `username`. The hubs from 4.2.16 (4.5.1, 4.6.1) need an admin for it: give `admin`
+     * ({ adminId, adminPassword }), after the callbacks so that the calls of before keep working (pass undefined for
+     * the callbacks you don't use). The answer: "<id> <home folder>"
+     */
+    SpinalUserManager.new_account = function (options, username, password, success_callback, error_callback, admin) {
         if (error_callback === void 0) { error_callback = null; }
         return __awaiter(this, void 0, void 0, function () {
+            var fields;
             return __generator(this, function (_a) {
+                fields = adminFields(admin);
                 return [2 /*return*/, SpinalUserManager._run('get_new_account', function () {
-                        return SpinalUserManager._command(options, 'new_account', { username: username, password: password }, 'get_new_account', {
-                            e: username,
-                            p: password,
-                            cp: password
-                        });
+                        return SpinalUserManager._command(options, 'new_account', __assign({ username: username, password: password }, fields.body), 'get_new_account', __assign({ e: username, p: password, cp: password }, fields.get));
                     }, success_callback, error_callback)];
             });
         });
@@ -166604,6 +166711,8 @@ var SpinalIO = /*#__PURE__*/function () {
     key: "createNewAccount",
     value: function () {
       var _createNewAccount = _asyncToGenerator( /*#__PURE__*/regeneratorRuntime.mark(function _callee4(username, password) {
+        var _this4 = this;
+
         return regeneratorRuntime.wrap(function _callee4$(_context4) {
           while (1) {
             switch (_context4.prev = _context4.next) {
@@ -166613,11 +166722,18 @@ var SpinalIO = /*#__PURE__*/function () {
 
               case 2:
                 return _context4.abrupt("return", new Promise(function (resolve, reject) {
+                  // the hub creates an account for an admin only (SpinalHub 4.2.16, 4.5.1, 4.6.1): the admin's id and password,
+                  // and the connection of this page, whose session spinal-core-connectorjs 2.7.2 sends instead to the hubs that
+                  // read it (4.5.2, 4.6.2)
                   SpinalUserManager.new_account('http://' + window.location.host, username, password, function (response) {
                     var id = parseInt(response);
                     resolve(id);
                   }, function () {
                     reject(new Error('Create New Account Error'));
+                  }, {
+                    adminId: _this4.spinalUserId,
+                    adminPassword: _this4.user.password,
+                    fs: _this4.conn
                   });
                 }));
 
@@ -166639,7 +166755,7 @@ var SpinalIO = /*#__PURE__*/function () {
     key: "changeAccountRights",
     value: function () {
       var _changeAccountRights = _asyncToGenerator( /*#__PURE__*/regeneratorRuntime.mark(function _callee5(username, right) {
-        var _this4 = this;
+        var _this5 = this;
 
         return regeneratorRuntime.wrap(function _callee5$(_context5) {
           while (1) {
@@ -166650,7 +166766,7 @@ var SpinalIO = /*#__PURE__*/function () {
 
               case 2:
                 return _context5.abrupt("return", new Promise(function (resolve, reject) {
-                  SpinalUserManager.change_account_rights_by_admin('http://' + window.location.host, username, right, _this4.spinalUserId, _this4.user.password, function (response) {
+                  SpinalUserManager.change_account_rights_by_admin('http://' + window.location.host, username, right, _this5.spinalUserId, _this5.user.password, function (response) {
                     var id = parseInt(response);
                     resolve(id);
                   }, function () {
@@ -166675,7 +166791,7 @@ var SpinalIO = /*#__PURE__*/function () {
   }, {
     key: "updateRights",
     value: function updateRights(username, rights) {
-      var _this5 = this;
+      var _this6 = this;
 
       return new Promise( /*#__PURE__*/function () {
         var _ref4 = _asyncToGenerator( /*#__PURE__*/regeneratorRuntime.mark(function _callee7(resolve, reject) {
@@ -166708,7 +166824,7 @@ var SpinalIO = /*#__PURE__*/function () {
                               first = _args6.length > 0 && _args6[0] !== undefined ? _args6[0] : false;
                               _context6.prev = 1;
                               _context6.next = 4;
-                              return _this5.getUserProfile(username, false);
+                              return _this6.getUserProfile(username, false);
 
                             case 4:
                               usrProfileModel = _context6.sent;
@@ -166739,7 +166855,7 @@ var SpinalIO = /*#__PURE__*/function () {
                               }
 
                               _context6.next = 13;
-                              return _this5.checkUserAdmin(username);
+                              return _this6.checkUserAdmin(username);
 
                             case 13:
                               if (first === false) clearInterval(interval);
@@ -167162,7 +167278,7 @@ var SpinalIO = /*#__PURE__*/function () {
     key: "getUserProfile",
     value: function () {
       var _getUserProfile = _asyncToGenerator( /*#__PURE__*/regeneratorRuntime.mark(function _callee14(user) {
-        var _this6 = this;
+        var _this7 = this;
 
         var withAdminCheck,
             userDir,
@@ -167206,7 +167322,7 @@ var SpinalIO = /*#__PURE__*/function () {
                         switch (_context13.prev = _context13.next) {
                           case 0:
                             _context13.next = 2;
-                            return _this6.checkUserAdmin(user, res);
+                            return _this7.checkUserAdmin(user, res);
 
                           case 2:
                             return _context13.abrupt("return", res);
@@ -167293,14 +167409,14 @@ var SpinalIO = /*#__PURE__*/function () {
   }, {
     key: "changePasswordByAdmin",
     value: function changePasswordByAdmin(target, password) {
-      var _this7 = this;
+      var _this8 = this;
 
       return new Promise(function (resolve, reject) {
         var options = location.host + '/';
 
-        var user = _this7.getauth();
+        var user = _this8.getauth();
 
-        SpinalUserManager.change_password_by_admin(options, target, password, _this7.spinalUserId, user.password, function () {
+        SpinalUserManager.change_password_by_admin(options, target, password, _this8.spinalUserId, user.password, function () {
           resolve();
         }, function (err) {
           reject(err);
@@ -167310,14 +167426,14 @@ var SpinalIO = /*#__PURE__*/function () {
   }, {
     key: "deleteUserdByAdmin",
     value: function deleteUserdByAdmin(target) {
-      var _this8 = this;
+      var _this9 = this;
 
       return new Promise(function (resolve, reject) {
         var options = location.host + '/';
 
-        var user = _this8.getauth();
+        var user = _this9.getauth();
 
-        SpinalUserManager.delete_account_by_admin(options, target, _this8.spinalUserId, user.password, function () {
+        SpinalUserManager.delete_account_by_admin(options, target, _this9.spinalUserId, user.password, function () {
           resolve();
         }, function (err) {
           reject(err);
