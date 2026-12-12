@@ -159,6 +159,9 @@ class SpinalIO {
   async createNewAccount(username, password) {
     await this.connect();
     return new Promise((resolve, reject) => {
+      // the hub creates an account for an admin only (SpinalHub 4.2.16, 4.5.1, 4.6.1): the admin's id and password,
+      // and the connection of this page, whose session spinal-core-connectorjs 2.7.2 sends instead to the hubs that
+      // read it (4.5.2, 4.6.2)
       SpinalUserManager.new_account(
         'http://' + window.location.host,
         username,
@@ -169,7 +172,8 @@ class SpinalIO {
         },
         () => {
           reject(new Error('Create New Account Error'));
-        }
+        },
+        { adminId: this.spinalUserId, adminPassword: this.user.password, fs: this.conn }
       );
     });
   }
