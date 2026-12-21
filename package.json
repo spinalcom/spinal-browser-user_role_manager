@@ -7,17 +7,15 @@
     "build": "rm -rf wwww && NODE_ENV=production node bin/parcel.config.js",
     "dev": "NODE_ENV=development node bin/parcel.config.js",
     "reset": "rm -fr www",
-    "postinstall": "npm run spinal-register",
     "spinal-register": "spinal-register --browser 'spinal-browser-'",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "cut-postinstall": "npm run spinal-register"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "browserslist": "> 0.5%, last 2 versions, not dead",
-  "dependencies": {
-    "spinal-core-system": "git+https://github.com/spinalcom/spinal-core-system.git"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@fortawesome/fontawesome-free": "^5.15.4",
     "@vue/component-compiler-utils": "^3.3.0",
@@ -30,8 +28,6 @@
     "material-design-icons-iconfont": "^6.1.1",
     "parcel-bundler": "^1.12.5",
     "pdfmake": "^0.2.4",
-    "spinal-core-connectorjs": "git+ssh://git@github.com/spinalcom/spinal-core-connectorjs.git",
-    "spinal-env-admin-access-rights-manager": "git+https://github.com/spinalcom/spinal-env-admin-access-rights-manager.git",
     "typescript": "^4.9.5",
     "v-tooltip": "^2.1.3",
     "vue": "^2.6.14",
@@ -42,5 +38,10 @@
   },
   "overrides": {
     "spinal-core-connectorjs": "$spinal-core-connectorjs"
+  },
+  "spinalDependencies": {
+    "spinal-core-connectorjs": "spinal-core-connectorjs@a3ff78bd306f2786cacb10383009367ac5543bb8",
+    "spinal-core-system": "spinal-core-system",
+    "spinal-env-admin-access-rights-manager": "spinal-env-admin-access-rights-manager"
   }
 }
