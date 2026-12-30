@@ -29,7 +29,7 @@ const SpinalUserManager = window.SpinalUserManager;
 import { UserProfile } from 'spinal-env-admin-access-rights-manager/src/Models/UserProfile.ts';
 import { Role } from 'spinal-env-admin-access-rights-manager/src/Models/Role.ts';
 
-import axios from 'axios';
+import { askAdminId } from './askAdminId';
 
 class SpinalIO {
   constructor() {
@@ -74,14 +74,7 @@ class SpinalIO {
         FileSystem.CONNECTOR_TYPE = 'Browser';
         try {
           // get le user or admin id (depend de l'interface)
-          // 'get_admin_id' pour admin platform
-          // 'get_user_id' pour le reste
-          const response = await axios.get(`/get_admin_id`, {
-            params: {
-              u: user.username,
-              p: user.password,
-            },
-          });
+          const response = await askAdminId(user.username, user.password);
           // parse user id de la reponse
           this.spinalUserId = parseInt(response.data);
           // enlever le 'http://' ou 'https://'
